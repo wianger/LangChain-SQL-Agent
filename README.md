@@ -71,6 +71,7 @@ Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_qu
 - 只读由数据库强制执行，不依赖提示词：SQLite 以只读方式打开，并拒绝 `ATTACH` 等语句；PostgreSQL 和 MySQL 使用只读事务，且只接受单条 `SELECT`。
 - 每次查询最多返回约 20000 字符、单个字段 2000 字符，最长执行 30 秒。
 - 每个问题（包括每次追问）最多调用模型 15 次。
+- “今天”“上个月”按运行本工具的电脑的日期和时区计算，不用数据库的时钟。
 
 以上限制和模型名都在 `config.py` 中调整。查询到的数据会发送给 DeepSeek。
 
@@ -117,3 +118,7 @@ python evaluate_sql.py --sample-size 10 --no-evidence   # 同样的题，不传�
 ```
 
 指标 EX：Agent 的 SQL 与标准 SQL 返回的行集合相同才算对（与 BIRD 一致，不比较行的顺序和重复次数）。API 报错的题不计分，单独计数。
+
+## 许可证
+
+[MIT](LICENSE)

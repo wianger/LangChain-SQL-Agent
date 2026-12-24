@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from conftest import FakeModel, call
@@ -128,9 +129,23 @@ def test_notes_are_added_to_the_system_prompt(make_db, monkeypatch):
         agent = sql_agent.build_agent(make_db(""), notes)
         return agent.invoke({"messages": [("user", "q")]})["messages"][-1].text
 
-    assert prompt(" \n") == sql_agent.SYSTEM_PROMPT
-    text = prompt("amount is in {cents}\n")
-    assert text.startswith(sql_agent.SYSTEM_PROMPT) and text.endswith("amount is in {cents}")
+    assert sql_agent.NOTES_INTRO not in prompt(" \n")
+    text = prompt("amount is in {cents}, 5%d\n")
+    assert text.startswith(sql_agent.SYSTEM_PROMPT)
+    assert f"{sql_agent.NOTES_INTRO}amount is in {{cents}}, 5%d\n\nToday is" in text
+
+
+def test_the_local_date_is_current_on_every_question(make_db, monkeypatch):
+    monkeypatch.setattr(
+        sql_agent, "get_llm", lambda: FakeModel(reply=lambda m: AIMessage(m[0].text))
+    )
+    agent = sql_agent.build_agent(make_db(""))
+    zone = timezone(timedelta(hours=8))
+    for day, expected in ((31, "Thursday 2026-12-31"), (32, "Friday 2027-01-01")):
+        now = datetime(2026, 12, 1, 0, 30, tzinfo=zone) + timedelta(days=day - 1)
+        monkeypatch.setattr(sql_agent, "_now", lambda now=now: now)
+        text = agent.invoke({"messages": [("user", "q")]})["messages"][-1].text
+        assert f"Today is {expected} in the user's time zone (UTC+0800)" in text
 
 
 def test_agent_stops_at_the_call_limit(make_db, monkeypatch):

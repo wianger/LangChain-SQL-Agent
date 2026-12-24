@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware
+from langchain.agents.middleware import ModelCallLimitMiddleware, dynamic_prompt
 from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_deepseek import ChatDeepSeek
 
@@ -23,6 +24,12 @@ SYSTEM_PROMPT = (
 NOTES_INTRO = (
     "\n\nThe owner of the database wrote the notes below. Follow their definitions, "
     "units and code values when you write SQL and when you answer.\n\n"
+)
+
+# %z is there because SQLite's date('now') and many stored times are in UTC.
+TODAY = (
+    "\n\nToday is %A %Y-%m-%d in the user's time zone (UTC%z). Work out 'today', 'last month' "
+    "and the like from this date, not from the clock of the database."
 )
 
 NO_ROWS = "(no rows)"
@@ -119,6 +126,10 @@ is returned, fix the query and try again."""
     return tools
 
 
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
 def build_agent(database: str, notes: str = "") -> Any:
     """Return a compiled agent with read-only access to the database.
 
@@ -130,13 +141,18 @@ def build_agent(database: str, notes: str = "") -> Any:
     prompt = SYSTEM_PROMPT
     if notes.strip():
         prompt += f"{NOTES_INTRO}{notes.strip()}"
+
+    @dynamic_prompt  # not fixed here: an agent may run for days
+    def prompt_with_date(_: Any) -> str:
+        return prompt + _now().strftime(TODAY)
+
     return create_agent(
         get_llm(),
         _build_tools(open_database(database)),
-        system_prompt=prompt,
         middleware=[
+            prompt_with_date,
             ModelCallLimitMiddleware(
                 run_limit=config.AGENT_MAX_ITERATIONS, exit_behavior="error"
-            )
+            ),
         ],
     )

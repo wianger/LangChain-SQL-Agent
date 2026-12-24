@@ -46,7 +46,7 @@ def test_run(make_db, tmp_path, monkeypatch, evidence):
     monkeypatch.setattr(config, "BIRD_DIR", str(tmp_path))
 
     def reply(messages):
-        assert messages[0].text.endswith("HINT") is evidence
+        assert ("HINT" in messages[0].text) is evidence
         question = messages[1].text.split("\n")[0]
         if question == "down":
             return ConnectionError("down")

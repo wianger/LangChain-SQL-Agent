@@ -34,7 +34,7 @@ def test_notes_file_reaches_the_model(make_db, tmp_path, monkeypatch, capsys):
     notes.write_bytes("\ufeff金额单位是分".encode())
     db = make_db("")
     run(monkeypatch, db, "q", "--notes", str(notes), reply=lambda m: AIMessage(m[0].text))
-    assert capsys.readouterr().out.endswith("\n\n金额单位是分\n")
+    assert capsys.readouterr().out.count("\n\n金额单位是分\n\n") == 1
 
     notes.write_bytes("金额".encode("gbk"))
     for bad in (notes, tmp_path / "missing.md", tmp_path):
