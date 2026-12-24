@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,8 @@ SYSTEM_PROMPT = (
 )
 
 NO_ROWS = "(no rows)"
+# The text ModelCallLimitMiddleware ends the run with.
+CALL_LIMIT_PREFIX = "Model call limits exceeded"
 CUT_NOTICE = "[Cut here because the result is too long.]"
 
 # Everything else (writes, ATTACH, other PRAGMAs, ...) is refused by SQLite itself.
@@ -55,7 +56,9 @@ class _ChatDeepSeek(ChatDeepSeek):
 
 
 def get_llm(callbacks: list | None = None) -> ChatDeepSeek:
-    return _ChatDeepSeek(model=config.MODEL_NAME, callbacks=callbacks)
+    return _ChatDeepSeek(
+        model=config.MODEL_NAME, timeout=config.REQUEST_TIMEOUT_SECONDS, callbacks=callbacks
+    )
 
 
 def _authorize(action: int, arg: str | None, *_: Any) -> int:
@@ -84,10 +87,11 @@ def _connect(db_path: str):
         conn.close()
 
 
-def _format(rows: Iterable[tuple], max_cell: int) -> str:
-    """One row per line, cells separated by " | "."""
-    lines, used = [], 0
-    for row in rows:
+def _format(cursor: sqlite3.Cursor, max_cell: int) -> str:
+    """Column names, then one row per line; cells separated by " | "."""
+    lines = [" | ".join(column[0] for column in cursor.description or ())]
+    used = len(lines[0])
+    for row in cursor:
         cells = map(str, row)
         lines.append(
             " | ".join(c if len(c) <= max_cell else c[:max_cell] + "..." for c in cells)
@@ -96,7 +100,7 @@ def _format(rows: Iterable[tuple], max_cell: int) -> str:
         if used > config.MAX_RESULT_CHARS:
             text = "\n".join(lines)[: config.MAX_RESULT_CHARS]
             return f"{text}\n{CUT_NOTICE} Narrow the query."
-    return "\n".join(lines) or NO_ROWS
+    return "\n".join(lines) if len(lines) > 1 else NO_ROWS
 
 
 def _build_tools(db_path: str) -> list[BaseTool]:
@@ -130,7 +134,7 @@ def _build_tools(db_path: str) -> list[BaseTool]:
 
     @tool
     def sql_db_query(query: str) -> str:
-        """Run one read-only SQLite SELECT and return the rows.
+        """Run one read-only SQLite SELECT; the first line holds the column names.
 
         Long results are cut, so filter with WHERE and use LIMIT.  If an error
         is returned, fix the query and try again.
@@ -167,5 +171,4 @@ async def arun_agent(agent: Any, question: str) -> tuple[str, list[str], bool]:
         and m.text != NO_ROWS
     ]
     answer = messages[-1].text
-    # The text ModelCallLimitMiddleware ends the run with.
-    return answer, retrieved, answer.startswith("Model call limits exceeded")
+    return answer, retrieved, answer.startswith(CALL_LIMIT_PREFIX)

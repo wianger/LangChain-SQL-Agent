@@ -1,0 +1,148 @@
+import asyncio
+import os
+import sqlite3
+
+import pytest
+from conftest import FakeModel, call
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+import config
+import sql_agent
+
+
+def tools(db):
+    schema, query = sql_agent._build_tools(db)
+    return (lambda *t: schema.invoke({"tables": list(t) or None})), (
+        lambda sql: query.invoke({"query": sql})
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM t",
+        "DROP TABLE t",
+        "INSERT INTO t VALUES (2)",
+        "CREATE TEMP TABLE x (a)",
+        "ATTACH 'evil.db' AS x",
+        "VACUUM INTO 'evil.db'",
+        "PRAGMA journal_mode = WAL",
+        "PRAGMA writable_schema = 1",
+        "SELECT load_extension('x')",
+        "SELECT 1; DROP TABLE t",
+    ],
+)
+def test_only_reads_are_allowed(make_db, tmp_path, monkeypatch, sql):
+    monkeypatch.chdir(tmp_path)
+    db = make_db("CREATE TABLE t (a); INSERT INTO t VALUES (1);")
+    assert tools(db)[1](sql).startswith("Error")
+    assert sqlite3.connect(db).execute("SELECT * FROM t").fetchall() == [(1,)]
+    assert not os.path.exists("evil.db")
+
+
+def test_query_output(make_db):
+    _, query = tools(make_db("CREATE TABLE t (id, name); INSERT INTO t VALUES (1, 'a');"))
+    assert query("SELECT * FROM t") == "id | name\n1 | a"
+    assert query("SELECT count(*) AS n FROM t") == "n\n1"
+    assert query("SELECT * FROM t WHERE id = 9") == sql_agent.NO_ROWS
+    assert query("SELECT nope FROM t") == "Error: no such column: nope"
+
+
+def test_result_size_is_capped(make_db):
+    wide = ", ".join(f"printf('%.*c', 1500, 'x') AS c{i}" for i in range(50))
+    _, query = tools(make_db("CREATE TABLE t (a);"))
+    many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n LIMIT 90000) SELECT i FROM n"
+    for sql in (many, f"SELECT {wide}"):
+        result = query(sql)
+        assert sql_agent.CUT_NOTICE in result
+        assert len(result) < config.MAX_RESULT_CHARS + 200
+    assert len(query("SELECT printf('%.*c', 9000, 'x') AS c")) < config.MAX_CELL_CHARS + 10
+    assert query("SELECT zeroblob(900000000)").startswith("Error")
+
+
+def test_a_full_chunk_fits_in_one_cell(make_db):
+    _, query = tools(make_db("CREATE TABLE t (a);"))
+    assert query("SELECT printf('%.*c', 1000, 'x') AS c") == "c\n" + "x" * 1000
+
+
+def test_slow_query_times_out(make_db, monkeypatch):
+    monkeypatch.setattr(config, "QUERY_TIMEOUT_SECONDS", 0.2)
+    endless = (
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT max(i) FROM n"
+    )
+    assert "exceeded" in tools(make_db("CREATE TABLE t (a);"))[1](endless)
+
+
+def test_schema_survives_awkward_databases(make_db):
+    schema, query = tools(
+        make_db(
+            """
+            CREATE TABLE "order ""items" (id); INSERT INTO "order ""items" VALUES (7);
+            CREATE TABLE bad (x); INSERT INTO bad VALUES (CAST(x'ff41' AS TEXT));
+            CREATE VIRTUAL TABLE docs USING fts5(body); INSERT INTO docs VALUES ('hello world');
+            CREATE TABLE gone (x); CREATE VIEW broken AS SELECT x FROM gone; DROP TABLE gone;
+            """
+        )
+    )
+    text = schema()
+    assert "id\n7" in text and "\ufffdA" in text and "no such table: main.gone" in text
+    assert "docs_data" not in text  # internal tables of the full-text index
+    assert query("SELECT body FROM docs WHERE docs MATCH 'hello'") == "body\nhello world"
+    assert "no table 'nope'" in schema("nope")
+
+
+def test_schema_of_many_tables_lists_names_first(make_db):
+    columns = ", ".join(f"column_{i} TEXT" for i in range(60))
+    schema, _ = tools(make_db("".join(f"CREATE TABLE t{i} ({columns});" for i in range(100))))
+    assert "CREATE TABLE" not in schema() and "t99" in schema()
+    assert schema("t1", "t2").count("CREATE TABLE") == 2
+
+
+def test_schema_of_empty_database(make_db):
+    assert tools(make_db(""))[0]() == "The database has no tables."
+
+
+def run(monkeypatch, db, reply):
+    monkeypatch.setattr(sql_agent, "get_llm", lambda callbacks=None: FakeModel(reply=reply))
+    return asyncio.run(sql_agent.arun_agent(sql_agent.build_agent(db), "q"))
+
+
+def test_agent_returns_answer_and_successful_results(make_db, monkeypatch):
+    steps = iter(
+        [
+            call("sql_db_schema"),
+            call("sql_db_query", query="SELECT nope"),
+            call("sql_db_query", query="SELECT a FROM t WHERE a = 0"),
+            call("sql_db_query", query="SELECT a FROM t"),
+            AIMessage("done"),
+        ]
+    )
+    db = make_db("CREATE TABLE t (a); INSERT INTO t VALUES ('Error 5');")
+    assert run(monkeypatch, db, lambda _: next(steps)) == ("done", ["a\nError 5"], False)
+
+
+def test_agent_stops_at_the_call_limit(make_db, monkeypatch):
+    calls = []
+
+    def reply(_):
+        calls.append(1)
+        return call("sql_db_query", query="SELECT 1")
+
+    assert run(monkeypatch, make_db(""), reply)[2] is True
+    assert len(calls) == config.AGENT_MAX_ITERATIONS
+
+
+def test_reasoning_is_sent_back_to_deepseek(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    turn = call("sql_db_schema")
+    turn.additional_kwargs["reasoning_content"] = "thinking"
+    llm = sql_agent.get_llm()
+    payload = llm._get_request_payload(
+        [HumanMessage("q"), turn, ToolMessage("r", tool_call_id="1")]
+    )
+    assert [m.get("reasoning_content") for m in payload["messages"]] == [
+        None,
+        "thinking",
+        None,
+    ]
+    assert llm.request_timeout == config.REQUEST_TIMEOUT_SECONDS

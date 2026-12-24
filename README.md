@@ -44,7 +44,15 @@ Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_qu
 ├── runner.py           # 评估流程：建库 → 检索 → 打分 → 报告
 ├── run_<dataset>.py    # 各数据集的表结构、加载与提示词
 ├── metrics.py          # F1 / Recall / LLM 评审 Accuracy
-└── token_tracker.py    # token 与耗时统计
+├── token_tracker.py    # token 与耗时统计
+└── tests/              # 单元测试
+```
+
+## 测试
+
+```bash
+pip install pytest
+pytest          # 不联网，不需要 API key
 ```
 
 ## 评估

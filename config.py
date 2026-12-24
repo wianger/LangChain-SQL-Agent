@@ -4,6 +4,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ── Model (the API key is read from the DEEPSEEK_API_KEY environment variable) ──
 MODEL_NAME = "deepseek-flash"
+REQUEST_TIMEOUT_SECONDS = 120  # without any data from DeepSeek; retried twice
 
 # ── Agent ────────────────────────────────────────────────────────────────────
 AGENT_MAX_ITERATIONS = 15
