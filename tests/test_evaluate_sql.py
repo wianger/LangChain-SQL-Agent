@@ -7,6 +7,7 @@ from conftest import FakeModel
 from langchain_core.messages import AIMessage
 
 import config
+import databases
 import evaluate_sql
 import sql_agent
 
@@ -26,10 +27,10 @@ def test_score_compares_result_sets(make_db):
     assert evaluate_sql.score(db, "SELECT a, b FROM t", gold) == (False, "")
     assert evaluate_sql.score(db, "SELECT nope FROM t", gold) == (
         False,
-        "Error: no such column: nope",
+        "no such column: nope",
     )
     assert evaluate_sql.score(db, "", gold)[0] is False
-    with pytest.raises(sql_agent.ToolException):  # broken gold SQL must not count as wrong
+    with pytest.raises(databases.DatabaseError):  # broken gold SQL must not count as wrong
         evaluate_sql.score(db, "SELECT 1", "SELECT nope")
 
 

@@ -6,11 +6,12 @@ from conftest import FakeModel, call
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import config
+import databases
 import sql_agent
 
 
 def tools(db):
-    schema, query = sql_agent._build_tools(db)
+    schema, query = sql_agent._build_tools(databases.open_database(db))
     return (lambda *t: schema.invoke({"tables": list(t) or None})), (
         lambda sql: query.invoke({"query": sql})
     )

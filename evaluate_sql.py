@@ -15,10 +15,9 @@ import random
 import re
 from datetime import datetime
 
-from langchain_core.tools import ToolException
-
 import config
-from sql_agent import _connect, build_agent
+from databases import Database, DatabaseError, open_database
+from sql_agent import build_agent
 from token_tracker import TokenTracker
 
 PROMPT = (
@@ -33,19 +32,20 @@ def final_sql(answer: str) -> str:
     return blocks[-1].strip() if blocks else ""
 
 
-def rows(db_path: str, sql: str) -> set[tuple]:
-    with _connect(db_path) as conn:
-        return set(conn.execute(sql))
+def rows(database: Database, sql: str) -> set[tuple]:
+    with database.connect() as conn, database.execute(conn, sql) as cursor:
+        return set(cursor)
 
 
 def score(db_path: str, sql: str, gold: str) -> tuple[bool, str]:
     """BIRD's execution accuracy: both queries return the same set of rows."""
-    expected = rows(db_path, gold)
+    database = open_database(db_path)
+    expected = rows(database, gold)
     if not sql:
         return False, "no SQL in the answer"
     try:
-        return rows(db_path, sql) == expected, ""
-    except ToolException as exc:
+        return rows(database, sql) == expected, ""
+    except DatabaseError as exc:
         return False, str(exc)
 
 

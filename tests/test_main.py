@@ -90,3 +90,13 @@ def test_bad_arguments(make_db, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         run(monkeypatch, make_db(""), "q")
     assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    for url, error in {
+        "oracle://u:secret@h/d": "unsupported database oracle://",
+        "mysql://u:secret@h": "must end with a database name",
+        "postgresql://u:secret@h/d?nope=1": "invalid URI query parameter",
+    }.items():
+        with pytest.raises(SystemExit):
+            run(monkeypatch, url, "q")
+        err = capsys.readouterr().err
+        assert error in err and "secret" not in err

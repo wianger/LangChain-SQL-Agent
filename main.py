@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Ask a SQLite database a question in natural language.
+"""Ask a database a question in natural language.
 
 export DEEPSEEK_API_KEY=...
 python main.py shop.db "Which five customers spent the most?"
 python main.py shop.db                  # ask several questions in a row
+python main.py postgresql://user:password@host/shop
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage
 from openai import OpenAIError
 
+from databases import DatabaseError
 from sql_agent import CALL_LIMIT_PREFIX, build_agent
 
 with suppress(ImportError):  # not on Windows; gives input() line editing and recall
@@ -61,14 +63,12 @@ def chat(agent: Any) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ask a SQLite database a question")
-    parser.add_argument("database", help="path to the SQLite file (opened read-only)")
+    parser = argparse.ArgumentParser(description="Ask a database a question")
+    parser.add_argument("database", help="SQLite file, or a postgresql:// or mysql:// URL")
     parser.add_argument("question", nargs="?", help="leave out to ask several in a row")
     parser.add_argument("--notes", help="text file explaining columns, units and definitions")
     parser.add_argument("--verbose", action="store_true", help="print every agent step")
     args = parser.parse_args()
-    if not os.path.isfile(args.database):
-        parser.error(f"no such file: {args.database}")
     if not os.environ.get("DEEPSEEK_API_KEY"):
         parser.error("set the DEEPSEEK_API_KEY environment variable")
 
@@ -77,7 +77,10 @@ def main() -> None:
     except (OSError, UnicodeDecodeError) as exc:
         parser.error(f"cannot read notes: {exc}")
 
-    agent = build_agent(args.database, notes, verbose=args.verbose)
+    try:
+        agent = build_agent(args.database, notes, verbose=args.verbose)
+    except DatabaseError as exc:
+        parser.error(f"cannot open the database: {exc}")
     if args.question is None:
         chat(agent)
         return

@@ -1,11 +1,8 @@
-"""LangChain SQL Agent: two read-only SQLite tools driven by a ReAct tool-calling loop."""
+"""LangChain SQL Agent: two read-only database tools driven by a ReAct tool-calling loop."""
 
 from __future__ import annotations
 
-import sqlite3
-import time
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
@@ -14,6 +11,7 @@ from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_deepseek import ChatDeepSeek
 
 import config
+from databases import Database, DatabaseError, open_database
 
 SYSTEM_PROMPT = (
     "You are a precise SQL database assistant. "
@@ -31,16 +29,6 @@ NO_ROWS = "(no rows)"
 # The text ModelCallLimitMiddleware ends the run with.
 CALL_LIMIT_PREFIX = "Model call limits exceeded"
 CUT_NOTICE = "[Cut here because the result is too long.]"
-
-# Everything else (writes, ATTACH, other PRAGMAs, ...) is refused by SQLite itself.
-READ_ACTIONS = {
-    sqlite3.SQLITE_SELECT,
-    sqlite3.SQLITE_READ,
-    sqlite3.SQLITE_FUNCTION,
-    sqlite3.SQLITE_RECURSIVE,
-}
-# data_version is used internally by full-text search tables.
-READ_PRAGMAS = {"data_version", "table_info", "table_list"}
 
 
 class _ChatDeepSeek(ChatDeepSeek):
@@ -65,33 +53,17 @@ def get_llm(callbacks: list | None = None) -> ChatDeepSeek:
     )
 
 
-def _authorize(action: int, arg: str | None, *_: Any) -> int:
-    allowed = action in READ_ACTIONS or (
-        action == sqlite3.SQLITE_PRAGMA and arg in READ_PRAGMAS
-    )
-    return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
-
-
 @contextmanager
-def _connect(db_path: str):
-    """A connection that can only read, for a limited time; errors go to the model."""
-    deadline = time.monotonic() + config.QUERY_TIMEOUT_SECONDS
-    conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+def _connect(database: Database):
+    """A read-only connection whose errors go to the model."""
     try:
-        conn.text_factory = lambda raw: raw.decode(errors="replace")
-        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, config.MAX_VALUE_BYTES)
-        conn.set_authorizer(_authorize)
-        conn.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
-        yield conn
-    except sqlite3.Error as exc:
-        if str(exc) == "interrupted":
-            exc = f"query exceeded {config.QUERY_TIMEOUT_SECONDS}s"
+        with database.connect() as conn:
+            yield conn
+    except DatabaseError as exc:
         raise ToolException(f"Error: {exc}") from None
-    finally:
-        conn.close()
 
 
-def _format(cursor: sqlite3.Cursor, max_cell: int) -> str:
+def _format(cursor: Any, max_cell: int) -> str:
     """Column names, then one row per line; cells separated by " | "."""
     lines = [" | ".join(column[0] for column in cursor.description or ())]
     used = len(lines[0])
@@ -107,44 +79,43 @@ def _format(cursor: sqlite3.Cursor, max_cell: int) -> str:
     return "\n".join(lines) if len(lines) > 1 else NO_ROWS
 
 
-def _build_tools(db_path: str) -> list[BaseTool]:
+def _build_tools(database: Database) -> list[BaseTool]:
     @tool
     def sql_db_schema(tables: list[str] | None = None) -> str:
-        """Show the CREATE statement and 3 sample rows of the given tables, or of all."""
-        with _connect(db_path) as conn:
-            ddl = dict(
-                conn.execute(
-                    "SELECT name, m.sql FROM sqlite_master m JOIN pragma_table_list USING (name) "
-                    "WHERE pragma_table_list.type != 'shadow' AND name NOT LIKE 'sqlite_%'"
-                )
-            )
-            parts = []
-            for name in tables or ddl:
-                if name not in ddl:
-                    raise ToolException(f"Error: no table {name!r}. Tables: {list(ddl)}")
-                identifier = name.replace('"', '""')
+        """Show the definition and 3 sample rows of the given tables, or of all."""
+        with _connect(database) as conn:
+            known = database.tables(conn)
+            text = ""
+            for name in tables or known:
+                if name not in known:
+                    raise ToolException(f"Error: no table {name!r}. Tables: {list(known)}")
                 try:
-                    rows = conn.execute(f'SELECT * FROM "{identifier}" LIMIT 3')
-                    sample = _format(rows, 100)
-                except sqlite3.Error as exc:  # e.g. a view on a dropped table
-                    sample = f"Error: {exc}"
-                parts.append(f"{ddl[name]}\n-- sample rows:\n{sample}")
-        text = "\n\n".join(parts) or "The database has no tables."
-        if len(text) <= config.MAX_RESULT_CHARS:
-            return text
-        if tables:
-            return f"{text[: config.MAX_RESULT_CHARS]}\n{CUT_NOTICE} Ask for fewer tables."
-        return "Too much to show. Call again with only the tables you need:\n" + "\n".join(ddl)
+                    text += database.describe(conn, name) + "\n-- sample rows:\n"
+                    with database.execute(
+                        conn, f"SELECT * FROM {known[name]} LIMIT 3"
+                    ) as rows:
+                        text += _format(rows, 100) + "\n\n"
+                except DatabaseError as exc:  # e.g. a view on a dropped table
+                    text += f"Error: {exc}\n\n"
+                if len(text) > config.MAX_RESULT_CHARS:
+                    if tables:
+                        text = text[: config.MAX_RESULT_CHARS]
+                        return f"{text}\n{CUT_NOTICE} Ask for fewer tables."
+                    names = "\n".join(known)
+                    return (
+                        f"Too much to show. Call again with only the tables you need:\n{names}"
+                    )
+        return text.strip() or "The database has no tables."
 
-    @tool
+    @tool(
+        description=f"""Run one read-only {database.dialect} SELECT; the first line holds the column names.
+
+Long results are cut, so filter with WHERE and use LIMIT.  If an error
+is returned, fix the query and try again."""
+    )
     def sql_db_query(query: str) -> str:
-        """Run one read-only SQLite SELECT; the first line holds the column names.
-
-        Long results are cut, so filter with WHERE and use LIMIT.  If an error
-        is returned, fix the query and try again.
-        """
-        with _connect(db_path) as conn:
-            return _format(conn.execute(query), config.MAX_CELL_CHARS)
+        with _connect(database) as conn, database.execute(conn, query) as cursor:
+            return _format(cursor, config.MAX_CELL_CHARS)
 
     tools = [sql_db_schema, sql_db_query]
     for t in tools:
@@ -153,10 +124,11 @@ def _build_tools(db_path: str) -> list[BaseTool]:
 
 
 def build_agent(
-    db_path: str, notes: str = "", callbacks: list | None = None, verbose: bool = False
+    database: str, notes: str = "", callbacks: list | None = None, verbose: bool = False
 ) -> Any:
-    """Return a compiled agent with read-only access to the SQLite file.
+    """Return a compiled agent with read-only access to the database.
 
+    database: a SQLite file, or a postgresql:// or mysql:// URL.
     notes: what the schema does not say, e.g. column meanings, units, definitions.
     """
     prompt = SYSTEM_PROMPT
@@ -164,7 +136,7 @@ def build_agent(
         prompt += f"{NOTES_INTRO}{notes.strip()}"
     return create_agent(
         get_llm(callbacks),
-        _build_tools(db_path),
+        _build_tools(open_database(database)),
         system_prompt=prompt,
         middleware=[ModelCallLimitMiddleware(run_limit=config.AGENT_MAX_ITERATIONS)],
         debug=verbose,

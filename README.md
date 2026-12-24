@@ -1,6 +1,6 @@
 # LangChain SQL Agent
 
-用自然语言查询 SQLite 数据库的只读 SQL Agent，基于 LangChain `create_agent` 和 DeepSeek。
+用自然语言查询 SQLite、PostgreSQL 和 MySQL 的只读 SQL Agent，基于 LangChain `create_agent` 和 DeepSeek。
 
 ## 快速开始
 
@@ -23,6 +23,20 @@ $ python main.py shop.db
 ```
 
 对话只保存在内存里，退出即清空。每次追问都会带上之前的全部内容，换话题时重新启动可以节省 token。
+
+### 连接 PostgreSQL 和 MySQL
+
+把文件路径换成连接地址：
+
+```bash
+python main.py postgresql://user:password@host:5432/shop "消费最高的五位客户是谁？"
+python main.py mysql://user:password@host:3306/shop
+```
+
+- 密码里的特殊字符要做 URL 编码，例如 `@` 写成 `%40`。不想让密码留在命令历史里，可以先存入环境变量，再用 `"$DATABASE_URL"` 传入。
+- PostgreSQL 会列出所有有权限读取的 schema；MySQL 只读取地址里指定的那个库。
+- **请使用只读账号。** 工具已强制只读，但拦不住数据库函数的副作用，例如管理员账号可以调用 `pg_terminate_backend()` 断开别人的连接。
+- 用 PostgreSQL 19 和 MySQL 9.7 测试过；不支持 MariaDB。
 
 ### 业务说明
 
@@ -55,7 +69,7 @@ print(result["messages"][-1].text)
 
 Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_query`（只读查询）。
 
-- 写入、`ATTACH` 和会改设置的 `PRAGMA` 由 SQLite 直接拒绝，不依赖提示词。
+- 只读由数据库强制执行，不依赖提示词：SQLite 以只读方式打开，并拒绝 `ATTACH` 等语句；PostgreSQL 和 MySQL 使用只读事务，且只接受单条 `SELECT`。
 - 每次查询最多返回约 20000 字符、单个字段 2000 字符，最长执行 30 秒。
 - 每个问题（包括每次追问）最多调用模型 15 次。
 
@@ -66,6 +80,7 @@ Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_qu
 ```
 ├── main.py             # 命令行工具
 ├── sql_agent.py        # Agent、工具与 DeepSeek 接入
+├── databases.py        # SQLite / PostgreSQL / MySQL 的只读访问
 ├── config.py           # 模型、限制与评估参数
 ├── evaluate_sql.py     # SQL 正确率评估（BIRD Mini-Dev）
 ├── token_tracker.py    # token 与耗时统计
@@ -77,6 +92,12 @@ Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_qu
 ```bash
 pip install pytest
 pytest          # 不联网，不需要 API key
+```
+
+PostgreSQL 和 MySQL 的测试需要真实服务，默认跳过。运行时提供可以建表的测试账号（测试只创建并删除 `agent_test` 开头的对象）：
+
+```bash
+TEST_POSTGRES_URL=postgresql://... TEST_MYSQL_URL=mysql://... pytest
 ```
 
 ## 评估
