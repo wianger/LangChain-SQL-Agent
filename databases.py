@@ -30,6 +30,7 @@ class DatabaseError(Exception):
 
 class SQLite:
     dialect = "SQLite"
+    catalog = "sqlite_master"  # where a query can look up table names
 
     # Everything else (writes, ATTACH, other PRAGMAs, ...) is refused by SQLite itself.
     READ_ACTIONS = {
@@ -85,6 +86,7 @@ class SQLite:
 
 class PostgreSQL:
     dialect = "PostgreSQL"
+    catalog = "information_schema.tables"
 
     def __init__(self, url: str) -> None:
         self.url = url
@@ -161,6 +163,7 @@ class PostgreSQL:
 
 class MySQL:
     dialect = "MySQL"
+    catalog = "information_schema.tables"
 
     # After spaces, brackets and comments; /*! ... */ is not a comment but runs.
     STARTS_AS_SELECT = re.compile(

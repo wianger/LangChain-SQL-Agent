@@ -96,6 +96,16 @@ def test_schema_of_many_tables_lists_names_first(make_db):
     assert schema("t1", "t2").count("CREATE TABLE") == 2
 
 
+def test_long_list_of_table_names_is_cut(make_db):
+    schema, query = tools(
+        make_db("".join(f"CREATE TABLE department_{i:04}_records (a);" for i in range(2000)))
+    )
+    for text in (schema(), schema("nope")):
+        assert len(text) < config.MAX_RESULT_CHARS + 200 and "Search sqlite_master" in text
+    found = query("SELECT name FROM sqlite_master WHERE name LIKE '%1999%'")
+    assert found == "name\ndepartment_1999_records"
+
+
 def test_schema_of_empty_database(make_db):
     assert tools(make_db(""))[0]() == "The database has no tables."
 

@@ -83,6 +83,13 @@ def _format(cursor: Any, max_cell: int) -> str:
 
 
 def _build_tools(database: Database) -> list[BaseTool]:
+    def names(known: dict[str, str]) -> str:
+        text = "\n".join(known)
+        if len(text) <= config.MAX_RESULT_CHARS:
+            return text
+        text = text[: config.MAX_RESULT_CHARS]
+        return f"{text}\n{CUT_NOTICE} Search {database.catalog} for more table names."
+
     @tool
     def sql_db_schema(tables: list[str] | None = None) -> str:
         """Show the definition and 3 sample rows of the given tables, or of all."""
@@ -91,7 +98,7 @@ def _build_tools(database: Database) -> list[BaseTool]:
             text = ""
             for name in tables or known:
                 if name not in known:
-                    raise ToolException(f"Error: no table {name!r}. Tables: {list(known)}")
+                    raise ToolException(f"Error: no table {name!r}. Tables:\n{names(known)}")
                 try:
                     text += database.describe(conn, name, known[name]) + "\n-- sample rows:\n"
                     with database.execute(
@@ -104,9 +111,9 @@ def _build_tools(database: Database) -> list[BaseTool]:
                     if tables:
                         text = text[: config.MAX_RESULT_CHARS]
                         return f"{text}\n{CUT_NOTICE} Ask for fewer tables."
-                    names = "\n".join(known)
                     return (
-                        f"Too much to show. Call again with only the tables you need:\n{names}"
+                        "Too much to show. Call again with only the tables you need:\n"
+                        + names(known)
                     )
         return text.strip() or "The database has no tables."
 

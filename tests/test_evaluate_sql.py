@@ -42,6 +42,7 @@ def test_run(make_db, tmp_path, monkeypatch, evidence):
         {"question": q, "db_id": "d", "evidence": "HINT", "SQL": "SELECT 1"}
         for q in ("right", "wrong", "down", "loop")
     ]
+    questions.append({**questions[0], "SQL": "SELECT nope"})  # must not lose the whole run
     (tmp_path / "mini_dev_sqlite.jsonl").write_text("\n".join(map(json.dumps, questions)))
     monkeypatch.setattr(config, "BIRD_DIR", str(tmp_path))
 
@@ -56,7 +57,7 @@ def test_run(make_db, tmp_path, monkeypatch, evidence):
 
     monkeypatch.setattr(sql_agent, "get_llm", lambda: FakeModel(reply=reply))
     report = asyncio.run(evaluate_sql.run(10, evidence))
-    assert (report["correct"], report["scored"], report["agent_errors"]) == (1, 3, 1)
+    assert (report["correct"], report["scored"], report["not_scored"]) == (1, 3, 2)
     assert report["execution_accuracy"] == 1 / 3
-    # one call each for "right" and "wrong"; "down" is not counted
+    # one call each for "right" and "wrong"; those not scored are not counted
     assert report["total_tokens"] == (2 + config.AGENT_MAX_ITERATIONS) * 12

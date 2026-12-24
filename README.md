@@ -117,7 +117,7 @@ python evaluate_sql.py --sample-size 10                 # 题目自带的提示�
 python evaluate_sql.py --sample-size 10 --no-evidence   # 同样的题，不传提示
 ```
 
-指标 EX：Agent 的 SQL 与标准 SQL 返回的行集合相同才算对（与 BIRD 一致，不比较行的顺序和重复次数）。API 报错的题不计分，单独计数。
+指标 EX：Agent 的 SQL 与标准 SQL 返回的行集合相同才算对（与 BIRD 一致，不比较行的顺序和重复次数）。API 报错或标准 SQL 无法执行的题不计分，单独计数（`not_scored`）。
 
 ## 许可证
 

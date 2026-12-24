@@ -63,17 +63,20 @@ async def run(sample_size: int, evidence: bool = True) -> dict:
         agent = build_agent(db_path, q["evidence"] if evidence else "")
         async with sem:
             start = time.monotonic()
-            with get_usage_metadata_callback() as usage:
-                try:
+            try:
+                with get_usage_metadata_callback() as usage:
                     state = await agent.ainvoke({"messages": [("user", PROMPT.format(**q))]})
-                    text = state["messages"][-1].text
-                except ModelCallLimitExceededError:
-                    text = ""  # a wrong answer
-                except Exception as exc:
-                    return {**q, "agent_error": str(exc)}
+                text = state["messages"][-1].text
+            except ModelCallLimitExceededError:
+                text = ""  # a wrong answer
+            except Exception as exc:
+                return {**q, "not_scored": f"agent: {exc}"}
             seconds = time.monotonic() - start
         sql = final_sql(text)
-        correct, error = await asyncio.to_thread(score, db_path, sql, q["SQL"])
+        try:
+            correct, error = await asyncio.to_thread(score, db_path, sql, q["SQL"])
+        except DatabaseError as exc:
+            return {**q, "not_scored": f"reference SQL: {exc}"}
         return {
             **q,
             "answer": text,
@@ -81,21 +84,21 @@ async def run(sample_size: int, evidence: bool = True) -> dict:
             "correct": correct,
             "error": error,
             "seconds": seconds,
-            "usage": usage.usage_metadata[config.MODEL_NAME],
+            "usage": usage.usage_metadata,
         }
 
     items = await asyncio.gather(*map(answer, sample))
     scored = [i for i in items if "correct" in i]
     if not scored:
-        raise RuntimeError(f"every question failed: {items[0]['agent_error']}")
+        raise RuntimeError(f"no question could be scored: {items[0]['not_scored']}")
     return {
         "evidence": evidence,
         "execution_accuracy": sum(i["correct"] for i in scored) / len(scored),
         "correct": sum(i["correct"] for i in scored),
         "scored": len(scored),
-        "agent_errors": len(items) - len(scored),
+        "not_scored": len(items) - len(scored),
         "avg_seconds": sum(i["seconds"] for i in scored) / len(scored),
-        "total_tokens": sum(i["usage"]["total_tokens"] for i in scored),
+        "total_tokens": sum(u["total_tokens"] for i in scored for u in i["usage"].values()),
         "per_item": items,
     }
 
@@ -117,7 +120,7 @@ def main() -> None:
     print(
         f"evidence={report['evidence']}  "
         f"EX={report['execution_accuracy']:.1%} ({report['correct']}/{report['scored']})  "
-        f"agent_errors={report['agent_errors']} (not scored)  "
+        f"not_scored={report['not_scored']}  "
         f"avg_seconds={report['avg_seconds']:.1f}  total_tokens={report['total_tokens']}"
     )
 
