@@ -2,11 +2,16 @@ import os
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# ── API ──────────────────────────────────────────────────────────────────────
-API_KEY = "API_KEY_HERE"
-BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-MODEL_NAME = "doubao-seed-2-0-pro-260215"
-EMBEDDING_MODEL = "doubao-embedding-vision-251215"
+# ── Model (the API key is read from the DEEPSEEK_API_KEY environment variable) ──
+MODEL_NAME = "deepseek-flash"
+
+# ── Agent ────────────────────────────────────────────────────────────────────
+AGENT_MAX_ITERATIONS = 15
+# Limits on what one SQL query returns.  A cell must fit the largest chunk (1000
+# chars); the total keeps a query without LIMIT from flooding the context.
+MAX_CELL_CHARS = 2000
+MAX_RESULT_CHARS = 20_000
+QUERY_TIMEOUT_SECONDS = 30
 
 # ── Dataset paths ────────────────────────────────────────────────────────────
 LOCOMO_DATA_PATH = "./datas/locomo/data/locomo10.json"
@@ -27,34 +32,16 @@ CLAPNQ_DATA_DIR = "./datas/clapnq/annotated_data"
 HOTPOTQA_QA_PATH = "./datas/HotpotQA_small/hotpot_qa_100.json"
 HOTPOTQA_ARTICLES_PATH = "./datas/HotpotQA_small/hotpot_articles.json"
 
-# ── Database paths ───────────────────────────────────────────────────────────
+# ── Evaluation ───────────────────────────────────────────────────────────────
 DATA_DIR = os.path.join(BASE_DIR, "data")
-os.makedirs(DATA_DIR, exist_ok=True)
-
-LOCOMO_DB = os.path.join(DATA_DIR, "locomo.db")
-SYLLABUSQA_DB = os.path.join(DATA_DIR, "syllabusqa.db")
-FINANCEBENCH_DB = os.path.join(DATA_DIR, "financebench.db")
-QASPER_DB = os.path.join(DATA_DIR, "qasper.db")
-CLAPNQ_DB = os.path.join(DATA_DIR, "clapnq.db")
-HOTPOTQA_DB = os.path.join(DATA_DIR, "hotpotqa.db")
-
-# ── Results ──────────────────────────────────────────────────────────────────
 RESULTS_DIR = os.path.join(BASE_DIR, "results")
-os.makedirs(RESULTS_DIR, exist_ok=True)
-
-# ── Tiktoken ─────────────────────────────────────────────────────────────────
-TIKTOKEN_ENCODING = "cl100k_base"
-
-# ── Experiment ───────────────────────────────────────────────────────────────
 SMALL_SAMPLE_SIZE = 20
-AGENT_MAX_ITERATIONS = 15
 CONCURRENCY = 10
 
-# LoCoMo category mapping
+# LoCoMo category mapping (the numbering is not in the order the paper lists them)
 LOCOMO_CATEGORIES = {
-    1: "single-hop",
+    1: "multi-hop",
     2: "temporal",
-    3: "multi-hop",
-    4: "open-domain",
-    5: "adversarial",
+    3: "open-domain",
+    4: "single-hop",
 }

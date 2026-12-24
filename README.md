@@ -1,71 +1,87 @@
-# LangChain SQL Agent 评估
+# LangChain SQL Agent
 
-基于 **SQLDatabaseToolkit + LangGraph (ReAct tool-calling)** 的 LangChain SQL Agent，
-在 **LoCoMo** 和 **SyllabusQA** 数据集上进行评估。
-
-## 项目结构
-
-```
-├── config.py           # 配置 (API, 路径, 参数)
-├── token_tracker.py    # tiktoken (cl100k_base) token 计数 + LangChain 回调
-├── metrics.py          # 评估指标: token-level F1, Recall, Accuracy
-├── sql_agent.py        # SQL Agent 构建 (SQLDatabaseToolkit + LangGraph)
-├── run_locomo.py       # LoCoMo 数据集评估流程
-├── run_syllabusqa.py   # SyllabusQA 数据集评估流程
-├── main.py             # 主入口
-├── requirements.txt    # Python 依赖
-└── results/            # 评估结果 (JSON)
-```
+用自然语言查询 SQLite 数据库的只读 SQL Agent，基于 LangChain `create_agent` 和 DeepSeek。
 
 ## 快速开始
 
 ```bash
-# 1. 创建虚拟环境并安装依赖
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv venv && source venv/bin/activate   # Python 3.11+
 pip install -r requirements.txt
+export DEEPSEEK_API_KEY=...
 
-# 2. 小样本测试 (默认 20 个样本)
-python main.py
-
-# 3. 指定数据集和样本大小
-python main.py --dataset locomo --sample-size 10
-
-# 4. 全量测试
-python main.py --full
-
-# 5. 查看 Agent 中间步骤
-python main.py --verbose
+python main.py shop.db "消费最高的五位客户是谁？"
 ```
 
-## 评估指标
+输出包含 Agent 执行过的 SQL 和最终回答；加 `--verbose` 查看每一步。
+
+在代码中使用：
+
+```python
+from sql_agent import build_agent
+
+agent = build_agent("shop.db")
+result = agent.invoke({"messages": [("user", "消费最高的五位客户是谁？")]})
+print(result["messages"][-1].text)
+```
+
+## 工作方式
+
+Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_query`（只读查询）。
+
+- 写入、`ATTACH`、`PRAGMA` 由 SQLite 直接拒绝，不依赖提示词。
+- 每次查询最多返回约 20000 字符、单个字段 2000 字符，最长执行 30 秒。
+- 每个问题最多调用模型 15 次。
+
+以上限制和模型名都在 `config.py` 中调整。查询到的数据会发送给 DeepSeek。
+
+## 项目结构
+
+```
+├── main.py             # 命令行工具
+├── sql_agent.py        # Agent、工具与 DeepSeek 接入
+├── config.py           # 模型、限制与评估参数
+├── evaluate.py         # 评估入口
+├── runner.py           # 评估流程：建库 → 检索 → 打分 → 报告
+├── run_<dataset>.py    # 各数据集的表结构、加载与提示词
+├── metrics.py          # F1 / Recall / LLM 评审 Accuracy
+└── token_tracker.py    # token 与耗时统计
+```
+
+## 评估
+
+在 6 个问答数据集上评估 Agent，在仓库根目录运行：
+
+```bash
+git submodule update --init
+python evaluate.py --sample-size 5                 # 每个数据集 5 题
+python evaluate.py --dataset locomo --full         # 单个数据集全量
+python evaluate.py --mode per-question             # 只载入与问题相关的文档
+```
+
+结果保存在 `results/`。HotpotQA 与 CLAPNQ 的提示词不透露答案所在的文章或段落。
+
+### 数据集
+
+| 数据集 | 可评估问题数 | 说明 |
+|---|---|---|
+| LoCoMo | 1540 | 多轮长对话；不含 adversarial 类与无答案问题 |
+| SyllabusQA | 4358 | 课程大纲（test + train + val）；不含无答案问题 |
+| FinanceBench | 150 | SEC 财报 PDF |
+| QASPER | 4639 | NLP 论文（test + train + validation）；不含无答案问题 |
+| CLAPNQ | 2254 | Wikipedia 段落长答案（train + dev 的 answerable 子集） |
+| HotpotQA (small) | 100 | 多跳问答，991 篇文章 |
+
+### 指标
 
 | 指标 | 说明 |
-|------|------|
-| F1 Score | Token 级别 F1 (precision × recall 的调和平均) |
-| Recall | Token 级别召回率 |
-| Accuracy | 规范化后的精确匹配 |
-| 检索时间 | Agent 从 SQL 数据库中查询并回答问题的平均时间 |
-| 检索 Token 成本 | 使用 tiktoken cl100k_base 统计的 prompt + completion tokens |
-| 插入时间/成本 | 数据准备阶段的插入耗时和 token 消耗（非只读 Agent 执行） |
-| 删除时间/成本 | 数据准备阶段的删除耗时和 token 消耗（非只读 Agent 执行） |
+|---|---|
+| F1 | 预测与标准答案的 token 级 F1，多个标准答案取最大值 |
+| Recall | 证据在某一条 SQL 查询结果中的命中率；没有查询结果时为 0 |
+| Accuracy | LLM 评审得分 / 4（LoCoMo 为 0 或 4，其余为 0–4） |
+| Retrieve | 每题平均耗时与 token（DeepSeek 返回的实际用量，含推理与缓存命中） |
+| Failures | `agent_error`：API 报错，不计入任何平均值；`judge_error`：评审失败，只从 Accuracy 中剔除；`call_limit`：达到调用上限，按答错正常计分 |
+| Setup / Teardown | 写入与清空数据库的耗时，不涉及 LLM |
 
-## 架构说明
+### 新增数据集
 
-- **模型**: doubao-seed-1-8-251228 (Volcano Engine ARK API)
-- **Token 计数**: tiktoken cl100k_base 编码器
-- **Agent**: LangGraph 状态图 (assistant -> tools -> assistant) 的 ReAct 工具调用
-- **数据库**: SQLite (通过 SQLAlchemy)
-- **工具集**: SQLDatabaseToolkit (sql_db_query, sql_db_schema, sql_db_list_tables, sql_db_query_checker) 四工具只读模式
-
-## 数据集
-
-### LoCoMo
-- 10 个多轮对话样本, 共 5882 个对话轮次
-- 1986 个 QA 问答对 (5 类: single-hop, temporal, multi-hop, open-domain, adversarial)
-- 数据库表: `conversations`, `session_summaries`, `observations`
-
-### SyllabusQA
-- 1103 个测试 QA 对, 覆盖 13 个课程大纲
-- 7 种问题类型: single/multi factual, single/multi reasoning, summarization, yes/no, no answer
-- 数据库表: `syllabi` (全文), `syllabus_chunks` (分块)
+新建 `run_<name>.py` 并导出 `DATASET = Dataset(name, schema, load, breakdowns)`，再把 `<name>` 加入 `evaluate.py` 的 `DATASETS`。
