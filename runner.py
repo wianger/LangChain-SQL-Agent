@@ -8,7 +8,6 @@ import logging
 import os
 import random
 import sqlite3
-import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -71,9 +70,8 @@ def _clear(conn: sqlite3.Connection) -> None:
 
 async def run_experiment(
     dataset: Dataset,
-    sample_size: int | None = config.SMALL_SAMPLE_SIZE,
-    verbose: bool = False,
-    mode: str = "bulk",
+    sample_size: int | None,
+    mode: str,
 ) -> dict[str, Any]:
     """Evaluate one dataset.  ``sample_size=None`` runs every question.
 
@@ -81,8 +79,6 @@ async def run_experiment(
     group of questions refers to is in the database while they are answered.
     """
     all_qa, rows = dataset.load()
-    if not all_qa:
-        raise RuntimeError(f"{dataset.name}: no questions loaded, check the data path")
     size = len(all_qa) if sample_size is None else min(sample_size, len(all_qa))
     sample = random.Random(42).sample(all_qa, size)
 
@@ -98,7 +94,7 @@ async def run_experiment(
     conn.executescript(dataset.schema)
 
     tracker = TokenTracker()
-    agent = build_agent(db_path, callbacks=[tracker], verbose=verbose)
+    agent = build_agent(db_path, callbacks=[tracker])
     sem = asyncio.Semaphore(config.CONCURRENCY)
     pbar = tqdm(total=size, desc=f"{dataset.name} retrieve")
 
@@ -112,17 +108,10 @@ async def run_experiment(
                 qa["error"] = str(exc)
         pbar.update(1)
 
-    setup_time = teardown_time = 0.0
     for doc, qas in groups.items():
-        t0 = time.time()
-        _insert(conn, rows(doc))
-        setup_time += time.time() - t0
-
-        await asyncio.gather(*[_answer(qa) for qa in qas])
-
-        t0 = time.time()
         _clear(conn)
-        teardown_time += time.time() - t0
+        _insert(conn, rows(doc))
+        await asyncio.gather(*[_answer(qa) for qa in qas])
     pbar.close()
     conn.close()
 
@@ -160,10 +149,8 @@ async def run_experiment(
     report = {
         "dataset": dataset.name,
         "mode": mode,
-        "concurrency": config.CONCURRENCY,
         "num_qa_total": len(all_qa),
         "num_retrieve": size,
-        "num_doc_groups": len(groups),
         # Agent errors are left out of every average, judge errors only out of
         # accuracy.  Hitting the call limit is a wrong answer and is scored.
         "failures": {
@@ -171,8 +158,6 @@ async def run_experiment(
             "judge_error": judge_errors,
             "call_limit": sum(i["hit_call_limit"] for i in per_item),
         },
-        "setup_time": setup_time,
-        "teardown_time": teardown_time,
         "qa_metrics": aggregate(per_item),
         "retrieve_metrics": tracker.summary(),
     }
@@ -219,4 +204,3 @@ def print_report(r: dict) -> None:
         f"judge_error={failures['judge_error']} (not in Accuracy)  "
         f"call_limit={failures['call_limit']} (scored)"
     )
-    print(f"  Setup: {r['setup_time']:.2f}s  Teardown: {r['teardown_time']:.2f}s")

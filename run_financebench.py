@@ -18,7 +18,6 @@ CREATE TABLE documents (
     gics_sector TEXT,
     doc_type    TEXT,
     doc_period  INTEGER,
-    num_pages   INTEGER,
     content     TEXT
 );
 
@@ -26,7 +25,6 @@ CREATE TABLE document_chunks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_name    TEXT,
     chunk_index INTEGER,
-    page_num    INTEGER,
     content     TEXT
 );
 """
@@ -72,9 +70,9 @@ def _load() -> tuple[list[dict], RowSource]:
             content = _pdf_text(name)
             m = info[name]
             fields = [m[k] for k in ("company", "gics_sector", "doc_type", "doc_period")]
-            yield "documents", (name, *fields, 0, content)
+            yield "documents", (name, *fields, content)
             for i, chunk in enumerate(chunk_text(content, size=1000, overlap=150)):
-                yield "document_chunks", (name, i, 0, chunk)
+                yield "document_chunks", (name, i, chunk)
 
     return qas, rows
 

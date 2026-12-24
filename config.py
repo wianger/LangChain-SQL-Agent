@@ -12,6 +12,7 @@ AGENT_MAX_ITERATIONS = 15
 MAX_CELL_CHARS = 2000
 MAX_RESULT_CHARS = 20_000
 QUERY_TIMEOUT_SECONDS = 30
+MAX_VALUE_BYTES = 50_000_000  # largest value SQLite may read or build
 
 # ── Dataset paths ────────────────────────────────────────────────────────────
 LOCOMO_DATA_PATH = "./datas/locomo/data/locomo10.json"

@@ -28,7 +28,7 @@ print(result["messages"][-1].text)
 
 Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_query`（只读查询）。
 
-- 写入、`ATTACH`、`PRAGMA` 由 SQLite 直接拒绝，不依赖提示词。
+- 写入、`ATTACH` 和会改设置的 `PRAGMA` 由 SQLite 直接拒绝，不依赖提示词。
 - 每次查询最多返回约 20000 字符、单个字段 2000 字符，最长执行 30 秒。
 - 每个问题最多调用模型 15 次。
 
@@ -58,7 +58,7 @@ python evaluate.py --dataset locomo --full         # 单个数据集全量
 python evaluate.py --mode per-question             # 只载入与问题相关的文档
 ```
 
-结果保存在 `results/`。HotpotQA 与 CLAPNQ 的提示词不透露答案所在的文章或段落。
+结果保存在 `results/`，评估用的数据库保留在 `data/`，可以直接用 `main.py` 查询。HotpotQA 与 CLAPNQ 的提示词不透露答案所在的文章或段落。
 
 ### 数据集
 
@@ -80,7 +80,6 @@ python evaluate.py --mode per-question             # 只载入与问题相关的
 | Accuracy | LLM 评审得分 / 4（LoCoMo 为 0 或 4，其余为 0–4） |
 | Retrieve | 每题平均耗时与 token（DeepSeek 返回的实际用量，含推理与缓存命中） |
 | Failures | `agent_error`：API 报错，不计入任何平均值；`judge_error`：评审失败，只从 Accuracy 中剔除；`call_limit`：达到调用上限，按答错正常计分 |
-| Setup / Teardown | 写入与清空数据库的耗时，不涉及 LLM |
 
 ### 新增数据集
 

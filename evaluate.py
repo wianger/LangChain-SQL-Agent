@@ -30,7 +30,6 @@ async def _run(args: argparse.Namespace) -> None:
         report = await run_experiment(
             importlib.import_module(f"run_{name}").DATASET,
             sample_size=None if args.full else args.sample_size,
-            verbose=args.verbose,
             mode=args.mode,
         )
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -61,7 +60,6 @@ def main() -> None:
         default="bulk",
         help="bulk: load the whole corpus; per-question: load only the related document",
     )
-    parser.add_argument("--verbose", action="store_true", help="print agent steps")
     args = parser.parse_args()
 
     logging.basicConfig(

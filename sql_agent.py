@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Iterable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -23,14 +25,17 @@ SYSTEM_PROMPT = (
 )
 
 NO_ROWS = "(no rows)"
+CUT_NOTICE = "[Cut here because the result is too long.]"
 
-# Everything else (writes, ATTACH, PRAGMA, ...) is refused by SQLite itself.
+# Everything else (writes, ATTACH, other PRAGMAs, ...) is refused by SQLite itself.
 READ_ACTIONS = {
     sqlite3.SQLITE_SELECT,
     sqlite3.SQLITE_READ,
     sqlite3.SQLITE_FUNCTION,
     sqlite3.SQLITE_RECURSIVE,
 }
+# data_version is used internally by full-text search tables.
+READ_PRAGMAS = {"data_version", "table_info", "table_list"}
 
 
 class _ChatDeepSeek(ChatDeepSeek):
@@ -53,27 +58,24 @@ def get_llm(callbacks: list | None = None) -> ChatDeepSeek:
     return _ChatDeepSeek(model=config.MODEL_NAME, callbacks=callbacks)
 
 
-def _authorize(action: int, *_: Any) -> int:
-    return sqlite3.SQLITE_OK if action in READ_ACTIONS else sqlite3.SQLITE_DENY
+def _authorize(action: int, arg: str | None, *_: Any) -> int:
+    allowed = action in READ_ACTIONS or (
+        action == sqlite3.SQLITE_PRAGMA and arg in READ_PRAGMAS
+    )
+    return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
 
 
-def _run_query(db_path: str, query: str, max_cell: int = config.MAX_CELL_CHARS) -> str:
-    """Run one read-only statement; one row per line, cells separated by " | "."""
+@contextmanager
+def _connect(db_path: str):
+    """A connection that can only read, for a limited time; errors go to the model."""
     deadline = time.monotonic() + config.QUERY_TIMEOUT_SECONDS
     conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     try:
+        conn.text_factory = lambda raw: raw.decode(errors="replace")
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, config.MAX_VALUE_BYTES)
         conn.set_authorizer(_authorize)
         conn.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
-        lines, used = [], 0
-        for row in conn.execute(query):
-            cells = (str(c) for c in row)
-            line = " | ".join(c if len(c) <= max_cell else c[:max_cell] + "..." for c in cells)
-            used += len(line)
-            if lines and used > config.MAX_RESULT_CHARS:
-                lines.append("[Result too long, remaining rows omitted. Narrow the query.]")
-                break
-            lines.append(line)
-        return "\n".join(lines) or NO_ROWS
+        yield conn
     except sqlite3.Error as exc:
         if str(exc) == "interrupted":
             exc = f"query exceeded {config.QUERY_TIMEOUT_SECONDS}s"
@@ -82,28 +84,49 @@ def _run_query(db_path: str, query: str, max_cell: int = config.MAX_CELL_CHARS) 
         conn.close()
 
 
+def _format(rows: Iterable[tuple], max_cell: int) -> str:
+    """One row per line, cells separated by " | "."""
+    lines, used = [], 0
+    for row in rows:
+        cells = map(str, row)
+        lines.append(
+            " | ".join(c if len(c) <= max_cell else c[:max_cell] + "..." for c in cells)
+        )
+        used += len(lines[-1]) + 1
+        if used > config.MAX_RESULT_CHARS:
+            text = "\n".join(lines)[: config.MAX_RESULT_CHARS]
+            return f"{text}\n{CUT_NOTICE} Narrow the query."
+    return "\n".join(lines) or NO_ROWS
+
+
 def _build_tools(db_path: str) -> list[BaseTool]:
     @tool
     def sql_db_schema(tables: list[str] | None = None) -> str:
         """Show the CREATE statement and 3 sample rows of the given tables, or of all."""
-        names = _run_query(
-            db_path,
-            "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') "
-            "AND name NOT LIKE 'sqlite_%'",
-        )
-        parts = []
-        for name in tables or names.splitlines():
-            literal, identifier = name.replace("'", "''"), name.replace('"', '""')
-            ddl = _run_query(
-                db_path,
-                f"SELECT sql FROM sqlite_master WHERE name = '{literal}'",
-                max_cell=config.MAX_RESULT_CHARS,
+        with _connect(db_path) as conn:
+            ddl = dict(
+                conn.execute(
+                    "SELECT name, m.sql FROM sqlite_master m JOIN pragma_table_list USING (name) "
+                    "WHERE pragma_table_list.type != 'shadow' AND name NOT LIKE 'sqlite_%'"
+                )
             )
-            sample = _run_query(db_path, f'SELECT * FROM "{identifier}" LIMIT 3', max_cell=100)
-            parts.append(f"{ddl}\n-- sample rows:\n{sample}")
-            if sum(map(len, parts)) > config.MAX_RESULT_CHARS:
-                return f"Too much to show. Call again with only the tables you need:\n{names}"
-        return "\n\n".join(parts)
+            parts = []
+            for name in tables or ddl:
+                if name not in ddl:
+                    raise ToolException(f"Error: no table {name!r}. Tables: {list(ddl)}")
+                identifier = name.replace('"', '""')
+                try:
+                    rows = conn.execute(f'SELECT * FROM "{identifier}" LIMIT 3')
+                    sample = _format(rows, 100)
+                except sqlite3.Error as exc:  # e.g. a view on a dropped table
+                    sample = f"Error: {exc}"
+                parts.append(f"{ddl[name]}\n-- sample rows:\n{sample}")
+        text = "\n\n".join(parts) or "The database has no tables."
+        if len(text) <= config.MAX_RESULT_CHARS:
+            return text
+        if tables:
+            return f"{text[: config.MAX_RESULT_CHARS]}\n{CUT_NOTICE} Ask for fewer tables."
+        return "Too much to show. Call again with only the tables you need:\n" + "\n".join(ddl)
 
     @tool
     def sql_db_query(query: str) -> str:
@@ -112,7 +135,8 @@ def _build_tools(db_path: str) -> list[BaseTool]:
         Long results are cut, so filter with WHERE and use LIMIT.  If an error
         is returned, fix the query and try again.
         """
-        return _run_query(db_path, query)
+        with _connect(db_path) as conn:
+            return _format(conn.execute(query), config.MAX_CELL_CHARS)
 
     tools = [sql_db_schema, sql_db_query]
     for t in tools:
