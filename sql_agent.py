@@ -23,6 +23,11 @@ SYSTEM_PROMPT = (
     "If the answer cannot be determined from the database, say 'No/insufficient information'."
 )
 
+NOTES_INTRO = (
+    "\n\nThe owner of the database wrote the notes below. Follow their definitions, "
+    "units and code values when you write SQL and when you answer.\n\n"
+)
+
 NO_ROWS = "(no rows)"
 # The text ModelCallLimitMiddleware ends the run with.
 CALL_LIMIT_PREFIX = "Model call limits exceeded"
@@ -148,12 +153,20 @@ def _build_tools(db_path: str) -> list[BaseTool]:
     return tools
 
 
-def build_agent(db_path: str, callbacks: list | None = None, verbose: bool = False) -> Any:
-    """Return a compiled agent with read-only access to the SQLite file."""
+def build_agent(
+    db_path: str, notes: str = "", callbacks: list | None = None, verbose: bool = False
+) -> Any:
+    """Return a compiled agent with read-only access to the SQLite file.
+
+    notes: what the schema does not say, e.g. column meanings, units, definitions.
+    """
+    prompt = SYSTEM_PROMPT
+    if notes.strip():
+        prompt += f"{NOTES_INTRO}{notes.strip()}"
     return create_agent(
         get_llm(callbacks),
         _build_tools(db_path),
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=prompt,
         middleware=[ModelCallLimitMiddleware(run_limit=config.AGENT_MAX_ITERATIONS)],
         debug=verbose,
     )

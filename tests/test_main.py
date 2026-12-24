@@ -29,6 +29,20 @@ def test_prints_sql_and_answer(make_db, monkeypatch, capsys):
     assert capsys.readouterr().out == "[SQL] SELECT 1\none\n"
 
 
+def test_notes_file_reaches_the_model(make_db, tmp_path, monkeypatch, capsys):
+    notes = tmp_path / "notes.md"
+    notes.write_bytes("\ufeff金额单位是分".encode())
+    db = make_db("")
+    run(monkeypatch, db, "q", "--notes", str(notes), reply=lambda m: AIMessage(m[0].text))
+    assert capsys.readouterr().out.endswith("\n\n金额单位是分\n")
+
+    notes.write_bytes("金额".encode("gbk"))
+    for bad in (notes, tmp_path / "missing.md", tmp_path):
+        with pytest.raises(SystemExit):
+            run(monkeypatch, db, "q", "--notes", str(bad))
+        assert "cannot read notes" in capsys.readouterr().err
+
+
 def test_api_error_is_one_line(make_db, monkeypatch):
     error = APIConnectionError(request=httpx.Request("POST", "http://x"))
     with pytest.raises(SystemExit, match="^DeepSeek request failed: Connection error.$"):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from pathlib import Path
 
 from langchain_core.messages import AIMessage
 from openai import OpenAIError
@@ -21,6 +22,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Ask a SQLite database a question")
     parser.add_argument("database", help="path to the SQLite file (opened read-only)")
     parser.add_argument("question")
+    parser.add_argument("--notes", help="text file explaining columns, units and definitions")
     parser.add_argument("--verbose", action="store_true", help="print every agent step")
     args = parser.parse_args()
     if not os.path.isfile(args.database):
@@ -28,7 +30,12 @@ def main() -> None:
     if not os.environ.get("DEEPSEEK_API_KEY"):
         parser.error("set the DEEPSEEK_API_KEY environment variable")
 
-    agent = build_agent(args.database, verbose=args.verbose)
+    try:
+        notes = Path(args.notes).read_text("utf-8-sig") if args.notes else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        parser.error(f"cannot read notes: {exc}")
+
+    agent = build_agent(args.database, notes, verbose=args.verbose)
     try:
         messages = agent.invoke({"messages": [("user", args.question)]})["messages"]
     except OpenAIError as exc:

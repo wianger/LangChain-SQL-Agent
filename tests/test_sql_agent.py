@@ -121,6 +121,20 @@ def test_agent_returns_answer_and_successful_results(make_db, monkeypatch):
     assert run(monkeypatch, db, lambda _: next(steps)) == ("done", ["a\nError 5"], False)
 
 
+def test_notes_are_added_to_the_system_prompt(make_db, monkeypatch):
+    def prompt(notes):
+        reply = lambda messages: AIMessage(messages[0].text)  # noqa: E731
+        monkeypatch.setattr(
+            sql_agent, "get_llm", lambda callbacks=None: FakeModel(reply=reply)
+        )
+        agent = sql_agent.build_agent(make_db(""), notes)
+        return agent.invoke({"messages": [("user", "q")]})["messages"][-1].text
+
+    assert prompt(" \n") == sql_agent.SYSTEM_PROMPT
+    text = prompt("amount is in {cents}\n")
+    assert text.startswith(sql_agent.SYSTEM_PROMPT) and text.endswith("amount is in {cents}")
+
+
 def test_agent_stops_at_the_call_limit(make_db, monkeypatch):
     calls = []
 

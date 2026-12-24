@@ -14,12 +14,29 @@ python main.py shop.db "消费最高的五位客户是谁？"
 
 输出包含 Agent 执行过的 SQL 和最终回答；加 `--verbose` 查看每一步。
 
-在代码中使用：
+### 业务说明
+
+字段含义、单位、统计口径这类信息表结构里没有，模型只能猜。可以写成一个 UTF-8 文本文件：
+
+```
+orders.status：1 已支付，2 已退款，3 已取消
+orders.amount 的单位是分，回答时换算成元
+销售额只统计已支付订单
+```
+
+```bash
+python main.py shop.db "销售额是多少？" --notes notes.md
+```
+
+说明会随每次请求发送给 DeepSeek，写必要的内容即可。
+
+### 在代码中使用
+
 
 ```python
 from sql_agent import build_agent
 
-agent = build_agent("shop.db")
+agent = build_agent("shop.db", notes="销售额只统计已支付订单")  # notes 可省略
 result = agent.invoke({"messages": [("user", "消费最高的五位客户是谁？")]})
 print(result["messages"][-1].text)
 ```
