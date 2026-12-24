@@ -1,7 +1,7 @@
 import httpx
 import pytest
 from conftest import FakeModel, call
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from openai import APIConnectionError
 
 import main
@@ -41,6 +41,34 @@ def test_notes_file_reaches_the_model(make_db, tmp_path, monkeypatch, capsys):
         with pytest.raises(SystemExit):
             run(monkeypatch, db, "q", "--notes", str(bad))
         assert "cannot read notes" in capsys.readouterr().err
+
+
+def test_chat_remembers_answers_and_forgets_failures(make_db, monkeypatch, capsys):
+    questions = iter(["first", " ", "down", "loop", "second"])
+    seen = []
+
+    def fake_input(_):
+        try:
+            return next(questions)
+        except StopIteration:
+            raise EOFError from None
+
+    def reply(messages):
+        question = [m.text for m in messages if isinstance(m, HumanMessage)][-1]
+        if question == "down":
+            return APIConnectionError(request=httpx.Request("POST", "http://x"))
+        if question == "loop" or not isinstance(messages[-1], ToolMessage):
+            return call("sql_db_query", query=f"SELECT '{question}'")
+        seen.append([m.text for m in messages[1:] if not m.text.startswith("'")])
+        return AIMessage(f"answer to {question}")
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    run(monkeypatch, make_db(""), reply=reply)
+    out = capsys.readouterr().out
+    assert "DeepSeek request failed" in out and "call limit" in out
+    assert out.count("[SQL] SELECT 'first'") == 1  # earlier SQL is not printed again
+    assert seen[1][: len(seen[0]) + 1] == [*seen[0], "answer to first"]
+    assert "second" in seen[1] and not {"down", "loop"} & set(seen[1])
 
 
 def test_api_error_is_one_line(make_db, monkeypatch):
