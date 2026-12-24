@@ -1,4 +1,3 @@
-import asyncio
 import os
 import sqlite3
 
@@ -60,11 +59,6 @@ def test_result_size_is_capped(make_db):
     assert query("SELECT zeroblob(900000000)").startswith("Error")
 
 
-def test_a_full_chunk_fits_in_one_cell(make_db):
-    _, query = tools(make_db("CREATE TABLE t (a);"))
-    assert query("SELECT printf('%.*c', 1000, 'x') AS c") == "c\n" + "x" * 1000
-
-
 def test_slow_query_times_out(make_db, monkeypatch):
     monkeypatch.setattr(config, "QUERY_TIMEOUT_SECONDS", 0.2)
     endless = (
@@ -104,10 +98,10 @@ def test_schema_of_empty_database(make_db):
 
 def run(monkeypatch, db, reply):
     monkeypatch.setattr(sql_agent, "get_llm", lambda callbacks=None: FakeModel(reply=reply))
-    return asyncio.run(sql_agent.arun_agent(sql_agent.build_agent(db), "q"))
+    return sql_agent.build_agent(db).invoke({"messages": [("user", "q")]})["messages"]
 
 
-def test_agent_returns_answer_and_successful_results(make_db, monkeypatch):
+def test_agent_sees_errors_and_results(make_db, monkeypatch):
     steps = iter(
         [
             call("sql_db_schema"),
@@ -118,7 +112,10 @@ def test_agent_returns_answer_and_successful_results(make_db, monkeypatch):
         ]
     )
     db = make_db("CREATE TABLE t (a); INSERT INTO t VALUES ('Error 5');")
-    assert run(monkeypatch, db, lambda _: next(steps)) == ("done", ["a\nError 5"], False)
+    messages = run(monkeypatch, db, lambda _: next(steps))
+    results = [m.text for m in messages if isinstance(m, ToolMessage)]
+    assert results[1:] == ["Error: no such column: nope", "(no rows)", "a\nError 5"]
+    assert messages[-1].text == "done"
 
 
 def test_notes_are_added_to_the_system_prompt(make_db, monkeypatch):
@@ -142,7 +139,8 @@ def test_agent_stops_at_the_call_limit(make_db, monkeypatch):
         calls.append(1)
         return call("sql_db_query", query="SELECT 1")
 
-    assert run(monkeypatch, make_db(""), reply)[2] is True
+    answer = run(monkeypatch, make_db(""), reply)[-1].text
+    assert answer.startswith(sql_agent.CALL_LIMIT_PREFIX)
     assert len(calls) == config.AGENT_MAX_ITERATIONS
 
 

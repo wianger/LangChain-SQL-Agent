@@ -56,3 +56,5 @@ def test_run(make_db, tmp_path, monkeypatch, evidence):
     report = asyncio.run(evaluate_sql.run(10, evidence))
     assert (report["correct"], report["scored"], report["agent_errors"]) == (1, 2, 1)
     assert report["execution_accuracy"] == 0.5
+    assert report["cost"]["count"] == 2  # the failed question is not counted
+    assert report["cost"]["total_tokens"] == 2 * 12

@@ -18,8 +18,7 @@ from datetime import datetime
 from langchain_core.tools import ToolException
 
 import config
-from runner import load_jsonl
-from sql_agent import _connect, arun_agent, build_agent
+from sql_agent import _connect, build_agent
 from token_tracker import TokenTracker
 
 PROMPT = (
@@ -51,7 +50,8 @@ def score(db_path: str, sql: str, gold: str) -> tuple[bool, str]:
 
 
 async def run(sample_size: int, evidence: bool = True) -> dict:
-    questions = load_jsonl(os.path.join(config.BIRD_DIR, "mini_dev_sqlite.jsonl"))
+    with open(os.path.join(config.BIRD_DIR, "mini_dev_sqlite.jsonl"), encoding="utf-8") as f:
+        questions = [json.loads(line) for line in f]
     sample = random.Random(42).sample(questions, min(sample_size, len(questions)))
     tracker = TokenTracker()
     sem = asyncio.Semaphore(config.CONCURRENCY)
@@ -62,9 +62,10 @@ async def run(sample_size: int, evidence: bool = True) -> dict:
         async with sem:
             try:
                 with tracker.track():
-                    text, _, _ = await arun_agent(agent, PROMPT.format(**q))
+                    state = await agent.ainvoke({"messages": [("user", PROMPT.format(**q))]})
             except Exception as exc:
                 return {**q, "agent_error": str(exc)}
+        text = state["messages"][-1].text
         sql = final_sql(text)
         correct, error = await asyncio.to_thread(score, db_path, sql, q["SQL"])
         return {**q, "answer": text, "predicted_sql": sql, "correct": correct, "error": error}

@@ -10,7 +10,6 @@ from typing import Any
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware
-from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_deepseek import ChatDeepSeek
 
@@ -170,18 +169,3 @@ def build_agent(
         middleware=[ModelCallLimitMiddleware(run_limit=config.AGENT_MAX_ITERATIONS)],
         debug=verbose,
     )
-
-
-async def arun_agent(agent: Any, question: str) -> tuple[str, list[str], bool]:
-    """Return (answer, successful sql_db_query results, whether the call limit was hit)."""
-    messages = (await agent.ainvoke({"messages": [("user", question)]}))["messages"]
-    retrieved = [
-        m.text
-        for m in messages
-        if isinstance(m, ToolMessage)
-        and m.name == "sql_db_query"
-        and m.status == "success"
-        and m.text != NO_ROWS
-    ]
-    answer = messages[-1].text
-    return answer, retrieved, answer.startswith(CALL_LIMIT_PREFIX)
