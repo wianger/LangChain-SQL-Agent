@@ -57,7 +57,8 @@ Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_qu
 ├── main.py             # 命令行工具
 ├── sql_agent.py        # Agent、工具与 DeepSeek 接入
 ├── config.py           # 模型、限制与评估参数
-├── evaluate.py         # 评估入口
+├── evaluate_sql.py     # SQL 正确率评估（BIRD Mini-Dev）
+├── evaluate.py         # 文档问答评估入口
 ├── runner.py           # 评估流程：建库 → 检索 → 打分 → 报告
 ├── run_<dataset>.py    # 各数据集的表结构、加载与提示词
 ├── metrics.py          # F1 / Recall / LLM 评审 Accuracy
@@ -72,7 +73,27 @@ pip install pytest
 pytest          # 不联网，不需要 API key
 ```
 
-## 评估
+## 评估：写 SQL 的正确率
+
+使用 [BIRD Mini-Dev](https://huggingface.co/datasets/birdsql/bird_mini_dev) 2026 版（500 题、11 个数据库，CC BY-SA 4.0）。先下载数据（压缩包 800 MB，数据库解压后 1.4 GB）：
+
+```bash
+mkdir -p data/bird/databases
+curl -L -o data/bird/mini_dev_sqlite.jsonl https://huggingface.co/datasets/birdsql/bird_mini_dev/resolve/main/data/mini_dev_sqlite.jsonl
+curl -o data/bird/minidev.zip https://bird-bench.oss-cn-beijing.aliyuncs.com/minidev.zip
+unzip -j data/bird/minidev.zip 'minidev/MINIDEV/dev_databases/*.sqlite' -d data/bird/databases
+```
+
+不要用 BIRD 的 `dev.zip`：其中部分数据库内容不同，会让几道题的标准答案为空。
+
+```bash
+python evaluate_sql.py --sample-size 10                 # 题目自带的提示作为业务说明传入
+python evaluate_sql.py --sample-size 10 --no-evidence   # 同样的题，不传提示
+```
+
+指标 EX：Agent 的 SQL 与标准 SQL 返回的行集合相同才算对（与 BIRD 一致，不比较行的顺序和重复次数）。API 报错的题不计分，单独计数。
+
+## 评估：文档问答
 
 在 6 个问答数据集上评估 Agent，在仓库根目录运行：
 

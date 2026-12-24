@@ -36,6 +36,7 @@ HOTPOTQA_ARTICLES_PATH = "./datas/HotpotQA_small/hotpot_articles.json"
 
 # ── Evaluation ───────────────────────────────────────────────────────────────
 DATA_DIR = os.path.join(BASE_DIR, "data")
+BIRD_DIR = os.path.join(DATA_DIR, "bird")
 RESULTS_DIR = os.path.join(BASE_DIR, "results")
 SMALL_SAMPLE_SIZE = 20
 CONCURRENCY = 10
