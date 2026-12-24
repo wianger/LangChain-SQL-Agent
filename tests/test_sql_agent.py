@@ -3,6 +3,7 @@ import sqlite3
 
 import pytest
 from conftest import FakeModel, call
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import config
@@ -46,6 +47,7 @@ def test_query_output(make_db):
     assert query("SELECT count(*) AS n FROM t") == "n\n1"
     assert query("SELECT * FROM t WHERE id = 9") == sql_agent.NO_ROWS
     assert query("SELECT nope FROM t") == "Error: no such column: nope"
+    assert query("SELECT '\ud800'").startswith("Error")  # not valid text
 
 
 def test_result_size_is_capped(make_db):
@@ -98,7 +100,7 @@ def test_schema_of_empty_database(make_db):
 
 
 def run(monkeypatch, db, reply):
-    monkeypatch.setattr(sql_agent, "get_llm", lambda callbacks=None: FakeModel(reply=reply))
+    monkeypatch.setattr(sql_agent, "get_llm", lambda: FakeModel(reply=reply))
     return sql_agent.build_agent(db).invoke({"messages": [("user", "q")]})["messages"]
 
 
@@ -122,9 +124,7 @@ def test_agent_sees_errors_and_results(make_db, monkeypatch):
 def test_notes_are_added_to_the_system_prompt(make_db, monkeypatch):
     def prompt(notes):
         reply = lambda messages: AIMessage(messages[0].text)  # noqa: E731
-        monkeypatch.setattr(
-            sql_agent, "get_llm", lambda callbacks=None: FakeModel(reply=reply)
-        )
+        monkeypatch.setattr(sql_agent, "get_llm", lambda: FakeModel(reply=reply))
         agent = sql_agent.build_agent(make_db(""), notes)
         return agent.invoke({"messages": [("user", "q")]})["messages"][-1].text
 
@@ -140,8 +140,8 @@ def test_agent_stops_at_the_call_limit(make_db, monkeypatch):
         calls.append(1)
         return call("sql_db_query", query="SELECT 1")
 
-    answer = run(monkeypatch, make_db(""), reply)[-1].text
-    assert answer.startswith(sql_agent.CALL_LIMIT_PREFIX)
+    with pytest.raises(ModelCallLimitExceededError):
+        run(monkeypatch, make_db(""), reply)
     assert len(calls) == config.AGENT_MAX_ITERATIONS
 
 

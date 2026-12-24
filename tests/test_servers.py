@@ -100,6 +100,12 @@ def test_postgres_query(pg, monkeypatch):
         query("SELECT name FROM agent_test_users WHERE name LIKE '%\\%';") == "name\nBob 100%"
     )
     assert query("SELECT 1 AS a WHERE false") == sql_agent.NO_ROWS
+    values = (
+        "'24:00'::time, '0044-03-15 BC'::date, ARRAY['infinity'::date], true, '\\x00ff'::bytea"
+    )
+    assert query(f"SELECT {values}").endswith(
+        "\n24:00:00 | 0044-03-15 BC | {infinity} | t | \\x00ff"
+    )
     assert 'column "nope" does not exist' in query("SELECT nope FROM agent_test_users")
     assert sql_agent.CUT_NOTICE in query("SELECT generate_series(1, 100000000)")
     monkeypatch.setattr(config, "QUERY_TIMEOUT_SECONDS", 0.3)
@@ -172,7 +178,10 @@ def test_mysql_query(my, monkeypatch):
     _, query = tools(MYSQL)
     commented = "-- who has a percent sign\n/* x */ (SELECT name FROM agent_test_users WHERE name LIKE '%\\%')"
     assert query(commented) == "name\nBob 100%"
+    values = "time('08:05:00') AS a, time('838:59:59') AS b, 1.50 AS c, NULL AS d"
+    assert query(f"SELECT {values}") == "a | b | c | d\n08:05:00 | 838:59:59 | 1.50 | None"
     assert query("SELECT 1 AS a FROM agent_test_users WHERE false") == sql_agent.NO_ROWS
+    assert "surrogates not allowed" in query("SELECT '\ud800'")
     assert "Unknown column 'nope'" in query("SELECT nope FROM agent_test_users")
     numbers = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)"
     assert sql_agent.CUT_NOTICE in query(f"{numbers} SELECT i, repeat('x', 100) FROM n")

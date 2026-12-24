@@ -12,9 +12,9 @@ export DEEPSEEK_API_KEY=...
 python main.py shop.db "消费最高的五位客户是谁？"
 ```
 
-输出包含 Agent 执行过的 SQL 和最终回答；加 `--verbose` 查看每一步。
+每条 SQL 执行时就会显示出来，最后是回答。
 
-不写问题则进入连续对话，可以接着上一个回答追问，按 Ctrl-D 退出：
+不写问题则进入连续对话，可以接着上一个回答追问，按 Ctrl-C 停止当前回答，按 Ctrl-D 退出：
 
 ```
 $ python main.py shop.db
@@ -36,7 +36,7 @@ python main.py mysql://user:password@host:3306/shop
 - 密码里的特殊字符要做 URL 编码，例如 `@` 写成 `%40`。不想让密码留在命令历史里，可以先存入环境变量，再用 `"$DATABASE_URL"` 传入。
 - PostgreSQL 会列出所有有权限读取的 schema；MySQL 只读取地址里指定的那个库。
 - **请使用只读账号。** 工具已强制只读，但拦不住数据库函数的副作用，例如管理员账号可以调用 `pg_terminate_backend()` 断开别人的连接。
-- 用 PostgreSQL 19 和 MySQL 9.7 测试过；不支持 MariaDB。
+- 用 PostgreSQL 14、19 和 MySQL 8.0、9.7 测试过；不支持 MariaDB。
 
 ### 业务说明
 
@@ -55,7 +55,6 @@ python main.py shop.db "销售额是多少？" --notes notes.md
 说明会随每次请求发送给 DeepSeek，写必要的内容即可。
 
 ### 在代码中使用
-
 
 ```python
 from sql_agent import build_agent
@@ -83,7 +82,6 @@ Agent 有两个工具：`sql_db_schema`（表结构与样例行）和 `sql_db_qu
 ├── databases.py        # SQLite / PostgreSQL / MySQL 的只读访问
 ├── config.py           # 模型、限制与评估参数
 ├── evaluate_sql.py     # SQL 正确率评估（BIRD Mini-Dev）
-├── token_tracker.py    # token 与耗时统计
 └── tests/              # 单元测试
 ```
 

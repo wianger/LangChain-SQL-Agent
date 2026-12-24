@@ -10,7 +10,7 @@ import sql_agent
 
 def run(monkeypatch, *argv, reply=None):
     monkeypatch.setattr("sys.argv", ["main.py", *argv])
-    monkeypatch.setattr(sql_agent, "get_llm", lambda callbacks=None: FakeModel(reply=reply))
+    monkeypatch.setattr(sql_agent, "get_llm", lambda: FakeModel(reply=reply))
     main.main()
 
 
@@ -44,7 +44,7 @@ def test_notes_file_reaches_the_model(make_db, tmp_path, monkeypatch, capsys):
 
 
 def test_chat_remembers_answers_and_forgets_failures(make_db, monkeypatch, capsys):
-    questions = iter(["first", " ", "down", "loop", "second"])
+    questions = iter(["first", " ", "down", "loop", "stop", "second"])
     seen = []
 
     def fake_input(_):
@@ -57,6 +57,8 @@ def test_chat_remembers_answers_and_forgets_failures(make_db, monkeypatch, capsy
         question = [m.text for m in messages if isinstance(m, HumanMessage)][-1]
         if question == "down":
             return APIConnectionError(request=httpx.Request("POST", "http://x"))
+        if question == "stop":
+            raise KeyboardInterrupt
         if question == "loop" or not isinstance(messages[-1], ToolMessage):
             return call("sql_db_query", query=f"SELECT '{question}'")
         seen.append([m.text for m in messages[1:] if not m.text.startswith("'")])
@@ -65,20 +67,21 @@ def test_chat_remembers_answers_and_forgets_failures(make_db, monkeypatch, capsy
     monkeypatch.setattr("builtins.input", fake_input)
     run(monkeypatch, make_db(""), reply=reply)
     out = capsys.readouterr().out
-    assert "DeepSeek request failed" in out and "call limit" in out
+    assert "No answer: Connection error." in out and "limits exceeded" in out
+    assert "Stopped." in out
     assert out.count("[SQL] SELECT 'first'") == 1  # earlier SQL is not printed again
     assert seen[1][: len(seen[0]) + 1] == [*seen[0], "answer to first"]
-    assert "second" in seen[1] and not {"down", "loop"} & set(seen[1])
+    assert "second" in seen[1] and not {"down", "loop", "stop"} & set(seen[1])
 
 
 def test_api_error_is_one_line(make_db, monkeypatch):
     error = APIConnectionError(request=httpx.Request("POST", "http://x"))
-    with pytest.raises(SystemExit, match="^DeepSeek request failed: Connection error.$"):
+    with pytest.raises(SystemExit, match="^No answer: Connection error.$"):
         run(monkeypatch, make_db(""), "q", reply=lambda _: error)
 
 
 def test_call_limit_is_a_failure(make_db, monkeypatch):
-    with pytest.raises(SystemExit, match="call limit"):
+    with pytest.raises(SystemExit, match="^No answer: Model call limits exceeded"):
         run(monkeypatch, make_db(""), "q", reply=lambda _: call("sql_db_schema"))
 
 
@@ -93,6 +96,7 @@ def test_bad_arguments(make_db, monkeypatch, capsys):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
     for url, error in {
         "oracle://u:secret@h/d": "unsupported database oracle://",
+        "mysql://u:p/secret@h/d": "special characters in the password must be encoded",
         "mysql://u:secret@h": "must end with a database name",
         "postgresql://u:secret@h/d?nope=1": "invalid URI query parameter",
     }.items():

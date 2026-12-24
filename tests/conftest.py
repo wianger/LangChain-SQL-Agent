@@ -5,6 +5,8 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
+import config
+
 
 class FakeModel(BaseChatModel):
     """Answers with ``reply(messages)``: an AIMessage, or an exception to raise."""
@@ -22,6 +24,7 @@ class FakeModel(BaseChatModel):
         message = self.reply(messages)
         if isinstance(message, Exception):
             raise message
+        message.response_metadata = {"model_name": config.MODEL_NAME}
         message.usage_metadata = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
         return ChatResult(generations=[ChatGeneration(message=message)])
 

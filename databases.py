@@ -72,7 +72,7 @@ class SQLite:
         )
         return {name: _quote(name, '"') for (name,) in names}
 
-    def describe(self, conn, name: str) -> str:
+    def describe(self, conn, name: str, quoted: str) -> str:
         return conn.execute(
             "SELECT sql FROM sqlite_master WHERE name = ?", (name,)
         ).fetchone()[0]
@@ -98,9 +98,10 @@ class PostgreSQL:
                 conn.execute(
                     f"SET statement_timeout = {config.QUERY_TIMEOUT_SECONDS * 1000:.0f}"
                 )
-                # As text: Python has no infinite or BC dates, and prints JSON differently.
-                for name in ("date", "timestamp", "timestamptz", "interval", "json", "jsonb"):
-                    conn.adapters.register_loader(name, TextLoader)
+                # Values as PostgreSQL prints them; Python has no infinite or BC dates.
+                for kind in psycopg.postgres.types:
+                    for oid in filter(None, (kind.oid, kind.array_oid)):
+                        conn.adapters.register_loader(oid, TextLoader)
                 yield conn
             finally:
                 conn.close()
@@ -120,8 +121,7 @@ class PostgreSQL:
         )
         return dict(rows.fetchall())
 
-    def describe(self, conn, name: str) -> str:
-        table = self.tables(conn)[name]
+    def describe(self, conn, name: str, quoted: str) -> str:
         columns = conn.execute(
             """
             SELECT quote_ident(attname) || ' ' || format_type(atttypid, atttypmod)
@@ -134,22 +134,22 @@ class PostgreSQL:
             WHERE attrelid = %s::regclass AND attnum > 0 AND NOT attisdropped
             ORDER BY attnum
             """,
-            (table,),
+            (quoted,),
         ).fetchall()
         constraints = conn.execute(
             "SELECT pg_get_constraintdef(oid), '' FROM pg_constraint "
             "WHERE conrelid = %s::regclass AND contype IN ('p', 'u', 'f', 'c') ORDER BY conname",
-            (table,),
+            (quoted,),
         ).fetchall()
         comment = conn.execute(
-            "SELECT obj_description(%s::regclass, 'pg_class')", (table,)
+            "SELECT obj_description(%s::regclass, 'pg_class')", (quoted,)
         ).fetchone()[0]
         lines = [
             f"  {text},{' -- ' + ' '.join(note.split()) if note else ''}"
             for text, note in columns + constraints
         ]
         heading = f"-- {' '.join(comment.split())}\n" if comment else ""
-        return f"{heading}CREATE TABLE {table} (\n" + "\n".join(lines) + "\n)"
+        return f"{heading}CREATE TABLE {quoted} (\n" + "\n".join(lines) + "\n)"
 
     @contextmanager
     def execute(self, conn, sql: str):
@@ -168,10 +168,16 @@ class MySQL:
     )
 
     def __init__(self, url: str) -> None:
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+            port = parts.port or 3306
+        except ValueError as exc:
+            raise DatabaseError(
+                f"invalid URL, special characters in the password must be encoded: {exc}"
+            ) from None
         self.options = {
             "host": parts.hostname or "localhost",
-            "port": parts.port or 3306,
+            "port": port,
             "user": unquote(parts.username or ""),
             "password": unquote(parts.password or ""),
             "database": unquote(parts.path.lstrip("/")),
@@ -185,6 +191,7 @@ class MySQL:
             conn = pymysql.connect(
                 **self.options,
                 charset="utf8mb4",
+                conv=pymysql.converters.encoders,  # no decoders: values as MySQL prints them
                 cursorclass=pymysql.cursors.SSCursor,  # fetches rows as they are needed
                 connect_timeout=10,
                 read_timeout=config.QUERY_TIMEOUT_SECONDS + 5,
@@ -208,9 +215,9 @@ class MySQL:
             cursor.execute("SHOW TABLES")
             return {name: _quote(name, "`") for (name,) in cursor.fetchall()}
 
-    def describe(self, conn, name: str) -> str:
+    def describe(self, conn, name: str, quoted: str) -> str:
         with conn.cursor() as cursor:
-            cursor.execute(f"SHOW CREATE TABLE {_quote(name, '`')}")
+            cursor.execute(f"SHOW CREATE TABLE {quoted}")
             return cursor.fetchall()[0][1]
 
     @contextmanager
@@ -256,8 +263,10 @@ def _quote(name: str, mark: str) -> str:
 def _errors(kind: type[Exception]):
     try:
         yield
-    except kind as exc:
-        message = str(exc.args[1]) if kind is pymysql.Error and len(exc.args) > 1 else str(exc)
+    except (kind, UnicodeError) as exc:
+        message = (
+            str(exc.args[-1]) if isinstance(exc, pymysql.Error) and exc.args else str(exc)
+        )
         if message == "interrupted":
             message = f"query exceeded {config.QUERY_TIMEOUT_SECONDS}s"
         raise DatabaseError(message.strip()) from None

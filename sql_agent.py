@@ -26,8 +26,6 @@ NOTES_INTRO = (
 )
 
 NO_ROWS = "(no rows)"
-# The text ModelCallLimitMiddleware ends the run with.
-CALL_LIMIT_PREFIX = "Model call limits exceeded"
 CUT_NOTICE = "[Cut here because the result is too long.]"
 
 
@@ -47,10 +45,8 @@ class _ChatDeepSeek(ChatDeepSeek):
         return payload
 
 
-def get_llm(callbacks: list | None = None) -> ChatDeepSeek:
-    return _ChatDeepSeek(
-        model=config.MODEL_NAME, timeout=config.REQUEST_TIMEOUT_SECONDS, callbacks=callbacks
-    )
+def get_llm() -> ChatDeepSeek:
+    return _ChatDeepSeek(model=config.MODEL_NAME, timeout=config.REQUEST_TIMEOUT_SECONDS)
 
 
 @contextmanager
@@ -90,7 +86,7 @@ def _build_tools(database: Database) -> list[BaseTool]:
                 if name not in known:
                     raise ToolException(f"Error: no table {name!r}. Tables: {list(known)}")
                 try:
-                    text += database.describe(conn, name) + "\n-- sample rows:\n"
+                    text += database.describe(conn, name, known[name]) + "\n-- sample rows:\n"
                     with database.execute(
                         conn, f"SELECT * FROM {known[name]} LIMIT 3"
                     ) as rows:
@@ -123,10 +119,10 @@ is returned, fix the query and try again."""
     return tools
 
 
-def build_agent(
-    database: str, notes: str = "", callbacks: list | None = None, verbose: bool = False
-) -> Any:
+def build_agent(database: str, notes: str = "") -> Any:
     """Return a compiled agent with read-only access to the database.
+
+    Running it raises ModelCallLimitExceededError after AGENT_MAX_ITERATIONS calls.
 
     database: a SQLite file, or a postgresql:// or mysql:// URL.
     notes: what the schema does not say, e.g. column meanings, units, definitions.
@@ -135,9 +131,12 @@ def build_agent(
     if notes.strip():
         prompt += f"{NOTES_INTRO}{notes.strip()}"
     return create_agent(
-        get_llm(callbacks),
+        get_llm(),
         _build_tools(open_database(database)),
         system_prompt=prompt,
-        middleware=[ModelCallLimitMiddleware(run_limit=config.AGENT_MAX_ITERATIONS)],
-        debug=verbose,
+        middleware=[
+            ModelCallLimitMiddleware(
+                run_limit=config.AGENT_MAX_ITERATIONS, exit_behavior="error"
+            )
+        ],
     )

@@ -3,7 +3,7 @@ import json
 import os
 
 import pytest
-from conftest import FakeModel
+from conftest import FakeModel, call
 from langchain_core.messages import AIMessage
 
 import config
@@ -40,22 +40,23 @@ def test_run(make_db, tmp_path, monkeypatch, evidence):
     os.rename(make_db("CREATE TABLE t (a);"), tmp_path / "databases" / "d.sqlite")
     questions = [
         {"question": q, "db_id": "d", "evidence": "HINT", "SQL": "SELECT 1"}
-        for q in ("right", "wrong", "down")
+        for q in ("right", "wrong", "down", "loop")
     ]
     (tmp_path / "mini_dev_sqlite.jsonl").write_text("\n".join(map(json.dumps, questions)))
     monkeypatch.setattr(config, "BIRD_DIR", str(tmp_path))
 
     def reply(messages):
         assert messages[0].text.endswith("HINT") is evidence
-        question = messages[-1].text.split("\n")[0]
+        question = messages[1].text.split("\n")[0]
         if question == "down":
             return ConnectionError("down")
+        if question == "loop":
+            return call("sql_db_schema")
         return AIMessage(f"```sql\nSELECT {1 if question == 'right' else 2}\n```")
 
-    fake = lambda callbacks=None: FakeModel(reply=reply, callbacks=callbacks)  # noqa: E731
-    monkeypatch.setattr(sql_agent, "get_llm", fake)
+    monkeypatch.setattr(sql_agent, "get_llm", lambda: FakeModel(reply=reply))
     report = asyncio.run(evaluate_sql.run(10, evidence))
-    assert (report["correct"], report["scored"], report["agent_errors"]) == (1, 2, 1)
-    assert report["execution_accuracy"] == 0.5
-    assert report["cost"]["count"] == 2  # the failed question is not counted
-    assert report["cost"]["total_tokens"] == 2 * 12
+    assert (report["correct"], report["scored"], report["agent_errors"]) == (1, 3, 1)
+    assert report["execution_accuracy"] == 1 / 3
+    # one call each for "right" and "wrong"; "down" is not counted
+    assert report["total_tokens"] == (2 + config.AGENT_MAX_ITERATIONS) * 12
